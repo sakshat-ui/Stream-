@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
@@ -48,17 +49,44 @@ import com.pedro.encoder.utils.gl.TranslateTo
 import com.pedro.library.generic.GenericStream
 import kotlin.math.abs
 
+// Saves the reason of a crash, so the app can show it next time
+class CrashSaver(
+    private val ctx: Context,
+    private val prev: Thread.UncaughtExceptionHandler?
+) : Thread.UncaughtExceptionHandler {
+    override fun uncaughtException(t: Thread, e: Throwable) {
+        try {
+            val sw = java.io.StringWriter()
+            e.printStackTrace(java.io.PrintWriter(sw))
+            val text = (e.toString() + "\n" + sw.toString()).take(1200)
+            ctx.getSharedPreferences("ff", Context.MODE_PRIVATE).edit()
+                .putString("crash", "[" + t.name + "] " + text)
+                .commit()
+        } catch (x: Throwable) {
+        }
+        prev?.uncaughtException(t, e)
+    }
+}
+
 class StreamService : Service(), ConnectChecker {
 
     companion object {
         const val ACTION_START = "com.ffstream.app.START"
         const val ACTION_STOP = "com.ffstream.app.STOP"
         private const val CHANNEL_ID = "ffstream"
+        private const val ALERT_CHANNEL_ID = "ffalert"
         private const val NOTIFY_ID = 1001
+        private const val ALERT_ID = 1002
 
         @Volatile var active = false
         @Volatile var lastStatus = "Ready to go live"
         @Volatile var listener: ((String, Boolean) -> Unit)? = null
+
+        fun installCrashSaver(ctx: Context) {
+            val cur = Thread.getDefaultUncaughtExceptionHandler()
+            if (cur is CrashSaver) return
+            Thread.setDefaultUncaughtExceptionHandler(CrashSaver(ctx.applicationContext, cur))
+        }
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -91,12 +119,17 @@ class StreamService : Service(), ConnectChecker {
 
     @Volatile private var chatGen = 0
 
+    override fun onCreate() {
+        super.onCreate()
+        installCrashSaver(this)
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> startSession(intent)
-            ACTION_STOP -> stopSession("Stream stopped")
+            ACTION_STOP -> stopSession("Stream stopped", false)
             else -> stopSelf()
         }
         return START_NOT_STICKY
@@ -129,6 +162,31 @@ class StreamService : Service(), ConnectChecker {
         )
     }
 
+    private fun alertStopped(msg: String) {
+        try {
+            val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+            val ch = NotificationChannel(
+                ALERT_CHANNEL_ID, "Stream alerts", NotificationManager.IMPORTANCE_HIGH
+            )
+            ch.enableVibration(true)
+            nm.createNotificationChannel(ch)
+            val open = PendingIntent.getActivity(
+                this, 1, Intent(this, MainActivity::class.java),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val n = Notification.Builder(this, ALERT_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_notify_error)
+                .setContentTitle("Your stream stopped")
+                .setContentText(msg)
+                .setStyle(Notification.BigTextStyle().bigText(msg))
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .build()
+            nm.notify(ALERT_ID, n)
+        } catch (e: Exception) {
+        }
+    }
+
     private fun startSession(i: Intent) {
         if (active) return
         try {
@@ -139,6 +197,7 @@ class StreamService : Service(), ConnectChecker {
             return
         }
         active = true
+        getSharedPreferences("ff", MODE_PRIVATE).edit().putBoolean("live", true).apply()
         report("Connecting...", true)
 
         val code = i.getIntExtra("code", 0)
@@ -368,24 +427,31 @@ class StreamService : Service(), ConnectChecker {
 
     private fun toggleMic() {
         micOn = !micOn
-        applyAudio()
+        if (!applyAudio()) {
+            micOn = !micOn
+            Toast.makeText(this, "Could not change the mic. Please try again", Toast.LENGTH_SHORT).show()
+        }
         refreshButtons()
     }
 
     private fun toggleGame() {
         gameOn = !gameOn
-        applyAudio()
+        if (!applyAudio()) {
+            gameOn = !gameOn
+            Toast.makeText(this, "Could not change the game sound. Please try again", Toast.LENGTH_SHORT).show()
+        }
         refreshButtons()
     }
 
-    private fun applyAudio() {
-        val gs = stream ?: return
-        val mp = projection ?: return
+    // Returns true if the audio is as requested, false if the change failed
+    private fun applyAudio(): Boolean {
+        val gs = stream ?: return true
+        val mp = projection ?: return true
         val effMic = micOn && screenMode != 2
         val effGame = gameOn && screenMode != 2
         val key = "$effMic-$effGame"
-        if (key == audioKey) return
-        try {
+        if (key == audioKey) return true
+        return try {
             val src = when {
                 effMic && effGame -> MixAudioSource(mp)
                 effGame -> InternalAudioSource(mp)
@@ -396,7 +462,9 @@ class StreamService : Service(), ConnectChecker {
                 (gs.audioSource as? MicrophoneSource)?.mute()
             }
             audioKey = key
-        } catch (e: Exception) {
+            true
+        } catch (e: Throwable) {
+            false
         }
     }
 
@@ -697,25 +765,30 @@ class StreamService : Service(), ConnectChecker {
 
     // ---------- Stop and status ----------
 
-    private fun stopSession(msg: String) {
+    private fun stopSession(msg: String, alert: Boolean = true) {
         removeOverlay()
         try {
             stream?.let {
                 if (it.isStreaming) it.stopStream()
                 it.release()
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
         }
         stream = null
         try {
             projection?.stop()
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
         }
         projection = null
         screenMode = 0
         chatId = ""
         active = false
+        getSharedPreferences("ff", MODE_PRIVATE).edit()
+            .putBoolean("live", false)
+            .putString("lastStop", msg)
+            .apply()
         report(msg, false)
+        if (alert) alertStopped(msg)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -726,7 +799,7 @@ class StreamService : Service(), ConnectChecker {
     }
 
     override fun onDestroy() {
-        if (active) stopSession("Stream stopped")
+        if (active) stopSession("The stream service was closed by Android", true)
         super.onDestroy()
     }
 
