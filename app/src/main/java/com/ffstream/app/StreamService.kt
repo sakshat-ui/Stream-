@@ -12,6 +12,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.Icon
 import android.media.projection.MediaProjection
@@ -20,12 +21,22 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
+import android.text.InputType
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import com.pedro.common.ConnectChecker
 import com.pedro.encoder.input.gl.render.filters.`object`.ImageObjectFilterRender
 import com.pedro.encoder.input.sources.audio.InternalAudioSource
@@ -64,10 +75,21 @@ class StreamService : Service(), ConnectChecker {
     private var wm: WindowManager? = null
     private var overlayRoot: LinearLayout? = null
     private var overlayPanel: LinearLayout? = null
+    private var chatBtn: TextView? = null
     private var micBtn: TextView? = null
     private var gameBtn: TextView? = null
     private var pauseBtn: TextView? = null
     private var saverBtn: TextView? = null
+
+    private var chatWindow: LinearLayout? = null
+    private var chatParams: WindowManager.LayoutParams? = null
+    private var chatList: LinearLayout? = null
+    private var chatScroll: ScrollView? = null
+    private var chatInput: EditText? = null
+    private var chatStatus: TextView? = null
+    private var chatId = ""
+
+    @Volatile private var chatGen = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -199,7 +221,7 @@ class StreamService : Service(), ConnectChecker {
         t.textSize = 13f
         t.setTextColor(Color.WHITE)
         t.gravity = Gravity.CENTER
-        t.setPadding(dp(10), dp(11), dp(10), dp(11))
+        t.setPadding(dp(10), dp(9), dp(10), dp(9))
         t.setOnClickListener { onClick() }
         val lp = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
@@ -237,6 +259,7 @@ class StreamService : Service(), ConnectChecker {
             root.addView(panel, plp)
             overlayPanel = panel
 
+            chatBtn = addPanelButton(panel) { toggleChat() }
             micBtn = addPanelButton(panel) { toggleMic() }
             gameBtn = addPanelButton(panel) { toggleGame() }
             pauseBtn = addPanelButton(panel) { setScreenMode(2) }
@@ -252,7 +275,7 @@ class StreamService : Service(), ConnectChecker {
             )
             lp.gravity = Gravity.TOP or Gravity.START
             lp.x = dp(8)
-            lp.y = dp(120)
+            lp.y = dp(40)
 
             var downX = 0f
             var downY = 0f
@@ -296,12 +319,14 @@ class StreamService : Service(), ConnectChecker {
     }
 
     private fun removeOverlay() {
+        closeChat()
         try {
             overlayRoot?.let { wm?.removeView(it) }
         } catch (e: Exception) {
         }
         overlayRoot = null
         overlayPanel = null
+        chatBtn = null
         micBtn = null
         gameBtn = null
         pauseBtn = null
@@ -325,6 +350,8 @@ class StreamService : Service(), ConnectChecker {
         val neutral = Color.parseColor("#2A3342")
         val amber = Color.parseColor("#D9A441")
         val violet = Color.parseColor("#7E6FE0")
+        val chatOpen = chatWindow != null
+        styleButton(chatBtn, if (chatOpen) "Close chat" else "Open chat", if (chatOpen) violet else neutral)
         styleButton(micBtn, if (micOn) "Mic: ON" else "Mic: OFF", if (micOn) on else off)
         styleButton(gameBtn, if (gameOn) "Game sound: ON" else "Game sound: OFF", if (gameOn) on else off)
         styleButton(
@@ -414,6 +441,260 @@ class StreamService : Service(), ConnectChecker {
         return b
     }
 
+    // ---------- Live chat ----------
+
+    private fun toggleChat() {
+        if (chatWindow != null) closeChat() else openChat()
+    }
+
+    private fun openChat() {
+        val manager = wm ?: return
+        if (!ChatClient.isConnected(this)) {
+            Toast.makeText(this, "Connect YouTube in the FF Stream app first", Toast.LENGTH_LONG).show()
+            return
+        }
+
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(dp(10), dp(8), dp(10), dp(10))
+        box.background = roundBg(Color.parseColor("#F2121820"), dp(16))
+
+        // Header
+        val header = LinearLayout(this)
+        header.orientation = LinearLayout.HORIZONTAL
+        header.gravity = Gravity.CENTER_VERTICAL
+
+        val title = TextView(this)
+        title.text = "Live chat"
+        title.textSize = 14f
+        title.setTextColor(Color.WHITE)
+        title.typeface = Typeface.DEFAULT_BOLD
+        header.addView(title)
+
+        val status = TextView(this)
+        status.textSize = 11f
+        status.maxLines = 2
+        status.setTextColor(Color.parseColor("#8A94A6"))
+        status.setPadding(dp(8), 0, dp(8), 0)
+        status.setOnClickListener { startChat() }
+        header.addView(status, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        chatStatus = status
+
+        val closeBtn = TextView(this)
+        closeBtn.text = "✕"
+        closeBtn.textSize = 16f
+        closeBtn.setTextColor(Color.WHITE)
+        closeBtn.setPadding(dp(8), dp(2), dp(4), dp(2))
+        closeBtn.setOnClickListener { closeChat() }
+        header.addView(closeBtn)
+        box.addView(header)
+
+        // Reply row (kept above the messages so the keyboard does not hide it)
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+
+        val input = EditText(this)
+        input.hint = "Reply to viewers"
+        input.setHintTextColor(Color.parseColor("#8A94A6"))
+        input.setTextColor(Color.WHITE)
+        input.textSize = 13f
+        input.maxLines = 1
+        input.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        input.imeOptions = EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+        input.background = roundBg(Color.parseColor("#1F2733"), dp(10))
+        input.setPadding(dp(10), dp(8), dp(10), dp(8))
+        input.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEND) {
+                sendChat()
+                true
+            } else {
+                false
+            }
+        }
+        input.setOnTouchListener { _, e ->
+            if (e.action == MotionEvent.ACTION_DOWN) setChatFocusable(true)
+            false
+        }
+        row.addView(input, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        chatInput = input
+
+        val send = TextView(this)
+        send.text = "Send"
+        send.textSize = 13f
+        send.setTextColor(Color.WHITE)
+        send.gravity = Gravity.CENTER
+        send.setPadding(dp(14), dp(9), dp(14), dp(9))
+        send.background = roundBg(Color.parseColor("#7E6FE0"), dp(10))
+        send.setOnClickListener { sendChat() }
+        val slp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        slp.marginStart = dp(6)
+        row.addView(send, slp)
+
+        val rlp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        rlp.topMargin = dp(6)
+        box.addView(row, rlp)
+
+        // Messages
+        val scroll = ScrollView(this)
+        scroll.setOnTouchListener { _, e ->
+            if (e.action == MotionEvent.ACTION_DOWN) setChatFocusable(false)
+            false
+        }
+        val list = LinearLayout(this)
+        list.orientation = LinearLayout.VERTICAL
+        scroll.addView(list)
+        val llp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+        llp.topMargin = dp(6)
+        box.addView(scroll, llp)
+        chatScroll = scroll
+        chatList = list
+
+        val lp = WindowManager.LayoutParams(
+            dp(330),
+            dp(250),
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
+        )
+        lp.gravity = Gravity.TOP or Gravity.END
+        lp.x = dp(8)
+        lp.y = dp(24)
+        lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+
+        chatParams = lp
+        chatWindow = box
+        try {
+            manager.addView(box, lp)
+        } catch (e: Exception) {
+            chatWindow = null
+            return
+        }
+        refreshButtons()
+        startChat()
+    }
+
+    private fun closeChat() {
+        chatGen++
+        try {
+            chatWindow?.let { wm?.removeView(it) }
+        } catch (e: Exception) {
+        }
+        chatWindow = null
+        chatParams = null
+        chatList = null
+        chatScroll = null
+        chatInput = null
+        chatStatus = null
+        refreshButtons()
+    }
+
+    private fun setChatStatus(t: String) {
+        chatStatus?.text = t
+    }
+
+    private fun startChat() {
+        chatGen++
+        val gen = chatGen
+        setChatStatus("Connecting...")
+        Thread {
+            var token: String? = null
+            try {
+                if (chatId.isEmpty()) chatId = ChatClient.findLiveChatId(applicationContext)
+                main.post { if (gen == chatGen) setChatStatus("Connected") }
+                while (gen == chatGen) {
+                    val page = ChatClient.fetchMessages(applicationContext, chatId, token)
+                    token = page.nextToken
+                    main.post { if (gen == chatGen) addMessages(page.msgs) }
+                    var waited = 0L
+                    while (gen == chatGen && waited < page.waitMs) {
+                        Thread.sleep(250)
+                        waited += 250
+                    }
+                }
+            } catch (e: Exception) {
+                chatId = ""
+                val msg = e.message ?: "Chat error"
+                main.post { if (gen == chatGen) setChatStatus("$msg (tap to retry)") }
+            }
+        }.start()
+    }
+
+    private fun addMessages(list: List<ChatClient.Msg>) {
+        val box = chatList ?: return
+        for (m in list) {
+            val t = TextView(this)
+            t.textSize = 13f
+            t.setTextColor(Color.parseColor("#EAEFF7"))
+            t.setPadding(0, dp(3), 0, dp(3))
+            val sb = SpannableStringBuilder()
+            sb.append(m.author)
+            if (m.author.isNotEmpty()) {
+                sb.setSpan(
+                    ForegroundColorSpan(Color.parseColor("#9D93F0")),
+                    0, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+                sb.setSpan(StyleSpan(Typeface.BOLD), 0, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            sb.append("  ")
+            sb.append(m.text)
+            t.text = sb
+            box.addView(t)
+        }
+        while (box.childCount > 100) box.removeViewAt(0)
+        chatScroll?.post { chatScroll?.scrollTo(0, box.height) }
+    }
+
+    private fun sendChat() {
+        val input = chatInput ?: return
+        val text = input.text.toString().trim()
+        if (text.isEmpty()) return
+        if (chatId.isEmpty()) {
+            setChatStatus("Chat is not connected yet (tap to retry)")
+            return
+        }
+        input.setText("")
+        setChatFocusable(false)
+        val id = chatId
+        Thread {
+            try {
+                ChatClient.sendMessage(applicationContext, id, text)
+                main.post { setChatStatus("Sent. It will show in a few seconds") }
+            } catch (e: Exception) {
+                val msg = e.message ?: "Could not send"
+                main.post { setChatStatus(msg) }
+            }
+        }.start()
+    }
+
+    private fun setChatFocusable(on: Boolean) {
+        val p = chatParams ?: return
+        val w = chatWindow ?: return
+        val manager = wm ?: return
+        val flag = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        p.flags = if (on) p.flags and flag.inv() else p.flags or flag
+        try {
+            manager.updateViewLayout(w, p)
+        } catch (e: Exception) {
+        }
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+        if (on) {
+            main.postDelayed({
+                chatInput?.requestFocus()
+                chatInput?.let { imm.showSoftInput(it, InputMethodManager.SHOW_IMPLICIT) }
+            }, 150)
+        } else {
+            chatInput?.let { imm.hideSoftInputFromWindow(it.windowToken, 0) }
+        }
+    }
+
     // ---------- Stop and status ----------
 
     private fun stopSession(msg: String) {
@@ -432,6 +713,7 @@ class StreamService : Service(), ConnectChecker {
         }
         projection = null
         screenMode = 0
+        chatId = ""
         active = false
         report(msg, false)
         stopForeground(STOP_FOREGROUND_REMOVE)
