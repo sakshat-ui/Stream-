@@ -6,90 +6,170 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.text.InputType
-import android.widget.ArrayAdapter
-import android.widget.Button
+import android.view.Gravity
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 
 class MainActivity : Activity() {
 
+    private val cBg = Color.parseColor("#0E1218")
+    private val cCard = Color.parseColor("#161C26")
+    private val cField = Color.parseColor("#1F2733")
+    private val cText = Color.parseColor("#EAEFF7")
+    private val cSub = Color.parseColor("#8A94A6")
+    private val cAccent = Color.parseColor("#7E6FE0")
+    private val cGo = Color.parseColor("#2A9D8F")
+    private val cStop = Color.parseColor("#C75B66")
+    private val cOk = Color.parseColor("#4FD1A5")
+
     private lateinit var keyInput: EditText
-    private lateinit var qualitySpinner: Spinner
-    private lateinit var fpsSpinner: Spinner
-    private lateinit var audioSpinner: Spinner
     private lateinit var statusText: TextView
-    private lateinit var goButton: Button
+    private lateinit var goButton: TextView
 
     private val fpsList = listOf(30, 60, 90, 120)
+    private var qIdx = 1
+    private var fIdx = 0
+    private var aIdx = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.statusBarColor = cBg
+        window.navigationBarColor = cBg
+
         val prefs = getSharedPreferences("ff", Context.MODE_PRIVATE)
+        qIdx = prefs.getInt("q", 1).coerceIn(0, 2)
+        fIdx = prefs.getInt("f", 0).coerceIn(0, 3)
+        aIdx = prefs.getInt("a", 0).coerceIn(0, 2)
 
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
-        root.setPadding(dp(20), dp(28), dp(20), dp(28))
+        root.setPadding(dp(18), dp(28), dp(18), dp(28))
 
         val title = TextView(this)
         title.text = "FF Stream"
-        title.textSize = 26f
-        title.setTextColor(Color.WHITE)
+        title.textSize = 28f
+        title.setTextColor(cText)
+        title.typeface = Typeface.DEFAULT_BOLD
         root.addView(title)
 
-        root.addView(label("YouTube Stream Key"))
+        val sub = TextView(this)
+        sub.text = "Stream Free Fire to YouTube"
+        sub.textSize = 14f
+        sub.setTextColor(cSub)
+        sub.setPadding(0, dp(2), 0, dp(14))
+        root.addView(sub)
+
+        statusText = TextView(this)
+        statusText.textSize = 14f
+        statusText.setPadding(dp(14), dp(10), dp(14), dp(10))
+        statusText.background = rounded(cCard, dp(20))
+        root.addView(statusText, lp(0))
+
+        // Stream key card
+        val keyCard = card("Stream key")
+        val keyRow = LinearLayout(this)
+        keyRow.orientation = LinearLayout.HORIZONTAL
+        keyRow.gravity = Gravity.CENTER_VERTICAL
+
         keyInput = EditText(this)
-        keyInput.hint = "xxxx-xxxx-xxxx-xxxx-xxxx"
+        keyInput.hint = "Paste your stream key"
+        keyInput.setHintTextColor(cSub)
+        keyInput.setTextColor(cText)
+        keyInput.textSize = 15f
         keyInput.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        keyInput.background = rounded(cField, dp(12))
+        keyInput.setPadding(dp(14), dp(13), dp(14), dp(13))
         keyInput.setText(prefs.getString("key", ""))
-        root.addView(keyInput)
-
-        root.addView(label("Quality"))
-        qualitySpinner = spinner(listOf("480p", "720p", "1080p"), prefs.getInt("q", 1))
-        root.addView(qualitySpinner)
-
-        root.addView(label("FPS"))
-        fpsSpinner = spinner(fpsList.map { "$it fps" }, prefs.getInt("f", 0))
-        root.addView(fpsSpinner)
-
-        root.addView(label("Audio"))
-        audioSpinner = spinner(
-            listOf("Mic + Game audio", "Sirf Game audio", "Sirf Mic"), prefs.getInt("a", 0)
+        keyRow.addView(
+            keyInput,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         )
-        root.addView(audioSpinner)
 
-        goButton = Button(this)
-        goButton.text = "GO LIVE"
+        val toggle = TextView(this)
+        toggle.text = "Show"
+        toggle.textSize = 13f
+        toggle.setTextColor(cAccent)
+        toggle.setPadding(dp(14), dp(12), dp(6), dp(12))
+        var shown = false
+        toggle.setOnClickListener {
+            shown = !shown
+            keyInput.inputType = InputType.TYPE_CLASS_TEXT or
+                (if (shown) InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                else InputType.TYPE_TEXT_VARIATION_PASSWORD)
+            keyInput.setSelection(keyInput.text.length)
+            toggle.text = if (shown) "Hide" else "Show"
+        }
+        keyRow.addView(toggle)
+        keyCard.addView(keyRow)
+
+        val keyHelp = TextView(this)
+        keyHelp.text = "Copy the Stream key (not the Stream URL) from YouTube Studio > Create > Go live > Stream."
+        keyHelp.textSize = 12f
+        keyHelp.setTextColor(cSub)
+        keyHelp.setPadding(0, dp(10), 0, 0)
+        keyCard.addView(keyHelp)
+        root.addView(keyCard, lp(dp(14)))
+
+        // Video quality card
+        val qCard = card("Video quality")
+        qCard.addView(chipRow(listOf("480p", "720p", "1080p"), qIdx) { qIdx = it })
+        root.addView(qCard, lp(dp(12)))
+
+        // FPS card
+        val fCard = card("Smoothness (FPS)")
+        fCard.addView(chipRow(fpsList.map { "$it" }, fIdx) { fIdx = it })
+        val fHelp = TextView(this)
+        fHelp.text = "60 is smooth for most phones. 90 and 120 can make the phone lag or get hot."
+        fHelp.textSize = 12f
+        fHelp.setTextColor(cSub)
+        fHelp.setPadding(0, dp(10), 0, 0)
+        fCard.addView(fHelp)
+        root.addView(fCard, lp(dp(12)))
+
+        // Sound card
+        val aCard = card("Sound")
+        aCard.addView(chipRow(listOf("Mic + Game", "Game only", "Mic only"), aIdx) { aIdx = it })
+        root.addView(aCard, lp(dp(12)))
+
+        // Go live button
+        goButton = TextView(this)
+        goButton.textSize = 17f
+        goButton.typeface = Typeface.DEFAULT_BOLD
         goButton.setTextColor(Color.WHITE)
-        val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(56))
-        lp.topMargin = dp(24)
-        root.addView(goButton, lp)
+        goButton.gravity = Gravity.CENTER
         goButton.setOnClickListener {
             if (StreamService.active) stopStream() else onGoLive()
         }
-
-        statusText = TextView(this)
-        statusText.textSize = 16f
-        statusText.setTextColor(Color.WHITE)
-        statusText.setPadding(0, dp(16), 0, dp(8))
-        root.addView(statusText)
+        val glp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(58))
+        glp.topMargin = dp(20)
+        root.addView(goButton, glp)
 
         val tip = TextView(this)
-        tip.text = "YouTube Studio > Go Live > Stream me se Stream key copy karo.\n" +
-            "Latency: Ultra-low rakho. Screen share me 'Entire screen' chuno, " +
-            "phir Free Fire kholo."
-        tip.textSize = 13f
-        tip.setTextColor(Color.GRAY)
+        tip.text = "Tips\n" +
+            "• When Android asks what to share, choose \"Share one app\" and pick Free Fire. " +
+            "This keeps the floating button and your notifications out of the stream.\n" +
+            "• Turn on Do Not Disturb before you go live.\n" +
+            "• Use Wi-Fi if you can. 720p at 60 FPS uses about 2.4 GB per hour."
+        tip.textSize = 12f
+        tip.setTextColor(cSub)
+        tip.setLineSpacing(0f, 1.15f)
+        tip.setPadding(dp(4), dp(18), dp(4), 0)
         root.addView(tip)
 
         val scroll = ScrollView(this)
+        scroll.setBackgroundColor(cBg)
+        scroll.isFillViewport = true
         scroll.addView(root)
         setContentView(scroll)
     }
@@ -107,18 +187,26 @@ class MainActivity : Activity() {
 
     private fun showStatus(text: String, active: Boolean) {
         statusText.text = text
+        statusText.setTextColor(if (active) cOk else cSub)
         goButton.text = if (active) "STOP STREAM" else "GO LIVE"
-        goButton.setBackgroundColor(
-            if (active) Color.parseColor("#C62828") else Color.parseColor("#2E7D32")
-        )
+        goButton.background = rounded(if (active) cStop else cGo, dp(18))
     }
 
     private fun onGoLive() {
         if (keyInput.text.toString().trim().isEmpty()) {
-            toast("Pehle YouTube stream key daalo")
+            toast("Please paste your YouTube stream key first")
             return
         }
         saveSettings()
+
+        if (!Settings.canDrawOverlays(this)) {
+            toast("Please allow \"Display over other apps\", then tap GO LIVE again")
+            startActivity(
+                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+            )
+            return
+        }
+
         val need = ArrayList<String>()
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             need.add(Manifest.permission.RECORD_AUDIO)
@@ -143,7 +231,7 @@ class MainActivity : Activity() {
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                 askCapture()
             } else {
-                toast("Mic permission zaroori hai")
+                toast("The microphone permission is needed")
             }
         }
     }
@@ -159,20 +247,19 @@ class MainActivity : Activity() {
             if (resultCode == RESULT_OK && data != null) {
                 startStream(resultCode, data)
             } else {
-                toast("Screen capture allow nahi hua")
+                toast("Screen sharing was not allowed")
             }
         }
     }
 
     private fun startStream(code: Int, data: Intent) {
-        val q = qualitySpinner.selectedItemPosition
-        val fps = fpsList[fpsSpinner.selectedItemPosition]
-        val (w, h) = when (q) {
+        val fps = fpsList[fIdx]
+        val (w, h) = when (qIdx) {
             0 -> 848 to 480
             1 -> 1280 to 720
             else -> 1920 to 1080
         }
-        val baseKbps = when (q) {
+        val baseKbps = when (qIdx) {
             0 -> 1500
             1 -> 3500
             else -> 6000
@@ -194,7 +281,7 @@ class MainActivity : Activity() {
         i.putExtra("h", h)
         i.putExtra("fps", fps)
         i.putExtra("bitrate", kbps * 1000)
-        i.putExtra("mode", audioSpinner.selectedItemPosition)
+        i.putExtra("mode", aIdx)
         startForegroundService(i)
         moveTaskToBack(true)
     }
@@ -206,26 +293,75 @@ class MainActivity : Activity() {
     private fun saveSettings() {
         getSharedPreferences("ff", Context.MODE_PRIVATE).edit()
             .putString("key", keyInput.text.toString().trim())
-            .putInt("q", qualitySpinner.selectedItemPosition)
-            .putInt("f", fpsSpinner.selectedItemPosition)
-            .putInt("a", audioSpinner.selectedItemPosition)
+            .putInt("q", qIdx)
+            .putInt("f", fIdx)
+            .putInt("a", aIdx)
             .apply()
     }
 
-    private fun spinner(items: List<String>, selected: Int): Spinner {
-        val s = Spinner(this)
-        s.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, items)
-        s.setSelection(selected.coerceIn(0, items.size - 1))
-        return s
+    // ---------- Small design helpers ----------
+
+    private fun rounded(color: Int, radius: Int): GradientDrawable {
+        val g = GradientDrawable()
+        g.setColor(color)
+        g.cornerRadius = radius.toFloat()
+        return g
     }
 
-    private fun label(t: String): TextView {
-        val v = TextView(this)
-        v.text = t
-        v.textSize = 14f
-        v.setTextColor(Color.LTGRAY)
-        v.setPadding(0, dp(16), 0, dp(4))
-        return v
+    private fun lp(top: Int): LinearLayout.LayoutParams {
+        val p = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        p.topMargin = top
+        return p
+    }
+
+    private fun card(title: String): LinearLayout {
+        val c = LinearLayout(this)
+        c.orientation = LinearLayout.VERTICAL
+        c.setPadding(dp(16), dp(14), dp(16), dp(16))
+        c.background = rounded(cCard, dp(18))
+        val t = TextView(this)
+        t.text = title.uppercase()
+        t.textSize = 12f
+        t.setTextColor(cSub)
+        t.letterSpacing = 0.08f
+        t.setPadding(0, 0, 0, dp(10))
+        c.addView(t)
+        return c
+    }
+
+    private fun chipRow(labels: List<String>, selected: Int, onPick: (Int) -> Unit): LinearLayout {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        val chips = ArrayList<TextView>()
+
+        fun paint(sel: Int) {
+            chips.forEachIndexed { i, c ->
+                val on = i == sel
+                c.setTextColor(if (on) Color.WHITE else cSub)
+                c.background = rounded(if (on) cAccent else cField, dp(12))
+            }
+        }
+
+        labels.forEachIndexed { i, label ->
+            val c = TextView(this)
+            c.text = label
+            c.textSize = 13f
+            c.gravity = Gravity.CENTER
+            c.setPadding(dp(4), dp(12), dp(4), dp(12))
+            c.setOnClickListener {
+                paint(i)
+                onPick(i)
+            }
+            val p = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            p.marginEnd = dp(6)
+            row.addView(c, p)
+            chips.add(c)
+        }
+        paint(selected)
+        return row
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
