@@ -44,6 +44,7 @@ class MainActivity : Activity() {
     private lateinit var chatInfo: TextView
     private lateinit var chatBtn: TextView
     private var authBusy = false
+    private var chatError = ""
     @Volatile private var authGen = 0
 
     private val fpsList = listOf(30, 60, 90, 120)
@@ -217,6 +218,10 @@ class MainActivity : Activity() {
         super.onResume()
         StreamService.listener = { text, active -> runOnUiThread { showStatus(text, active) } }
         showStatus(StreamService.lastStatus, StreamService.active)
+
+        val pending = (getSharedPreferences("ff", Context.MODE_PRIVATE).getString("dc", "") ?: "")
+            .isNotEmpty()
+        if (pending && !ChatClient.isConnected(this)) startPolling()
         refreshChatCard()
     }
 
@@ -239,13 +244,31 @@ class MainActivity : Activity() {
         chatInfo.setTextColor(color)
     }
 
+    private fun showLoginSteps() {
+        val p = getSharedPreferences("ff", Context.MODE_PRIVATE)
+        val code = p.getString("dcUser", "") ?: ""
+        val url = p.getString("dcUrl", "https://www.google.com/device") ?: ""
+        showChatInfo(
+            "1. Open $url (Google should open by itself)\n" +
+                "2. Enter this code: $code (it is already copied)\n" +
+                "3. Choose your YouTube account and tap Allow. " +
+                "If Google says the app is not verified, tap Continue.\n" +
+                "4. Come back to this app. It will connect by itself.",
+            cText
+        )
+    }
+
     private fun refreshChatCard() {
         val on = ChatClient.isConnected(this)
         chatBtn.text = if (on) "Disconnect YouTube" else "Connect YouTube"
         chatBtn.background = rounded(if (on) cStop else cAccent, dp(12))
         if (on) {
             showChatInfo("Connected. While you are live, tap the FF button and choose Open chat.", cOk)
-        } else if (!authBusy) {
+        } else if (chatError.isNotEmpty()) {
+            showChatInfo(chatError, cStop)
+        } else if (authBusy) {
+            showLoginSteps()
+        } else {
             showChatInfo(
                 "Paste the Client ID and Client secret from Google Cloud, then tap Connect. " +
                     "The login lasts 7 days, then connect again.",
@@ -268,7 +291,7 @@ class MainActivity : Activity() {
         }
         ChatClient.saveCredentials(this, id, sec)
         authGen++
-        val gen = authGen
+        chatError = ""
         authBusy = true
         showChatInfo("Please wait...", cSub)
         val app = applicationContext
@@ -276,48 +299,101 @@ class MainActivity : Activity() {
         Thread {
             try {
                 val dc = ChatClient.startDeviceAuth(app)
+                app.getSharedPreferences("ff", Context.MODE_PRIVATE).edit()
+                    .putString("dc", dc.deviceCode)
+                    .putString("dcUser", dc.userCode)
+                    .putString("dcUrl", dc.url)
+                    .putLong("dcEnd", System.currentTimeMillis() + dc.expiresIn * 1000L)
+                    .putInt("dcInt", dc.interval)
+                    .apply()
                 runOnUiThread {
                     copyText(dc.userCode)
-                    showChatInfo(
-                        "1. Google will open. If it does not, go to ${dc.url}\n" +
-                            "2. Enter this code: ${dc.userCode} (already copied)\n" +
-                            "3. Choose your YouTube account and tap Allow.\n" +
-                            "If Google says the app is not verified, tap Advanced, then Continue.",
-                        cText
-                    )
+                    showLoginSteps()
                     try {
                         startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(dc.url)))
                     } catch (e: Exception) {
                     }
+                    startPolling()
                 }
-                var wait = maxOf(dc.interval, 5)
-                val end = System.currentTimeMillis() + dc.expiresIn * 1000L
-                var connected = false
+            } catch (e: Exception) {
+                runOnUiThread {
+                    authBusy = false
+                    chatError = "Error: ${e.message}"
+                    refreshChatCard()
+                }
+            }
+        }.start()
+    }
+
+    private fun finishLogin(gen: Int) {
+        getSharedPreferences("ff", Context.MODE_PRIVATE).edit().remove("dc").apply()
+        runOnUiThread {
+            if (gen == authGen) {
+                authBusy = false
+                chatError = ""
+                refreshChatCard()
+            }
+        }
+    }
+
+    private fun startPolling() {
+        val p = getSharedPreferences("ff", Context.MODE_PRIVATE)
+        val dev = p.getString("dc", "") ?: ""
+        val end = p.getLong("dcEnd", 0L)
+        if (dev.isEmpty()) return
+        if (System.currentTimeMillis() > end) {
+            p.edit().remove("dc").apply()
+            authBusy = false
+            return
+        }
+        authBusy = true
+        chatError = ""
+        authGen++
+        val gen = authGen
+        val interval = maxOf(p.getInt("dcInt", 5), 5)
+        val app = applicationContext
+
+        Thread {
+            var wait = interval
+            var first = true
+            try {
                 while (gen == authGen && System.currentTimeMillis() < end) {
-                    Thread.sleep(wait * 1000L)
+                    if (ChatClient.isConnected(app)) {
+                        finishLogin(gen)
+                        return@Thread
+                    }
+                    if (first) {
+                        first = false
+                    } else {
+                        Thread.sleep(wait * 1000L)
+                    }
                     if (gen != authGen) break
-                    val r = ChatClient.pollOnce(app, dc.deviceCode)
+                    val r = ChatClient.pollOnce(app, dev)
                     if (r == 0) {
-                        connected = true
-                        break
+                        finishLogin(gen)
+                        return@Thread
                     }
                     if (r == 2) wait += 5
                 }
                 if (gen == authGen) {
                     runOnUiThread {
-                        authBusy = false
-                        if (connected) {
+                        if (gen == authGen) {
+                            authBusy = false
+                            chatError = "The code expired. Tap Connect YouTube to try again."
                             refreshChatCard()
-                        } else {
-                            showChatInfo("The code expired. Tap Connect YouTube to try again.", cStop)
                         }
                     }
                 }
             } catch (e: Exception) {
-                runOnUiThread {
-                    if (gen == authGen) {
-                        authBusy = false
-                        showChatInfo("Error: ${e.message}", cStop)
+                if (ChatClient.isConnected(app)) {
+                    finishLogin(gen)
+                } else {
+                    runOnUiThread {
+                        if (gen == authGen) {
+                            authBusy = false
+                            chatError = "Error: ${e.message}"
+                            refreshChatCard()
+                        }
                     }
                 }
             }
@@ -327,6 +403,8 @@ class MainActivity : Activity() {
     private fun disconnectChat() {
         authGen++
         authBusy = false
+        chatError = ""
+        getSharedPreferences("ff", Context.MODE_PRIVATE).edit().remove("dc").apply()
         ChatClient.disconnect(this)
         refreshChatCard()
     }
