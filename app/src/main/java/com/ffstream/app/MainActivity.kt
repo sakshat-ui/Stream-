@@ -17,6 +17,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
+import android.view.View
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -39,6 +40,9 @@ class MainActivity : Activity() {
     private lateinit var statusText: TextView
     private lateinit var goButton: TextView
 
+    private lateinit var problemCard: LinearLayout
+    private lateinit var problemText: TextView
+
     private lateinit var cidInput: EditText
     private lateinit var csecInput: EditText
     private lateinit var chatInfo: TextView
@@ -54,6 +58,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        StreamService.installCrashSaver(this)
         window.statusBarColor = cBg
         window.navigationBarColor = cBg
 
@@ -85,6 +90,34 @@ class MainActivity : Activity() {
         statusText.setPadding(dp(14), dp(10), dp(14), dp(10))
         statusText.background = rounded(cCard, dp(20))
         root.addView(statusText, lp(0))
+
+        // Last problem card (only shows when something went wrong)
+        problemCard = LinearLayout(this)
+        problemCard.orientation = LinearLayout.VERTICAL
+        problemCard.setPadding(dp(16), dp(12), dp(16), dp(12))
+        problemCard.background = rounded(Color.parseColor("#2A1A20"), dp(18))
+        val pTitle = TextView(this)
+        pTitle.text = "LAST PROBLEM"
+        pTitle.textSize = 12f
+        pTitle.setTextColor(cStop)
+        pTitle.letterSpacing = 0.08f
+        problemCard.addView(pTitle)
+        problemText = TextView(this)
+        problemText.textSize = 12f
+        problemText.setTextColor(cText)
+        problemText.setTextIsSelectable(true)
+        problemText.setLineSpacing(0f, 1.15f)
+        problemText.setPadding(0, dp(6), 0, 0)
+        problemCard.addView(problemText)
+        val dismiss = TextView(this)
+        dismiss.text = "Dismiss"
+        dismiss.textSize = 13f
+        dismiss.setTextColor(cAccent)
+        dismiss.setPadding(0, dp(10), 0, 0)
+        dismiss.setOnClickListener { clearProblem() }
+        problemCard.addView(dismiss)
+        problemCard.visibility = View.GONE
+        root.addView(problemCard, lp(dp(12)))
 
         // Stream key card
         val keyCard = card("Stream key")
@@ -200,7 +233,9 @@ class MainActivity : Activity() {
             "This keeps the floating button and your notifications out of the stream.\n" +
             "• Turn on Do Not Disturb before you go live.\n" +
             "• Use Wi-Fi if you can. 720p at 60 FPS uses about 2.4 GB per hour.\n" +
-            "• Chat works only after you tap Go Live in YouTube Studio."
+            "• Chat works only after you tap Go Live in YouTube Studio.\n" +
+            "• Set Settings > Apps > FF Stream > Battery to Unrestricted, " +
+            "so Android does not close the app during a long stream."
         tip.textSize = 12f
         tip.setTextColor(cSub)
         tip.setLineSpacing(0f, 1.15f)
@@ -218,6 +253,7 @@ class MainActivity : Activity() {
         super.onResume()
         StreamService.listener = { text, active -> runOnUiThread { showStatus(text, active) } }
         showStatus(StreamService.lastStatus, StreamService.active)
+        refreshProblem()
 
         val pending = (getSharedPreferences("ff", Context.MODE_PRIVATE).getString("dc", "") ?: "")
             .isNotEmpty()
@@ -235,6 +271,45 @@ class MainActivity : Activity() {
         statusText.setTextColor(if (active) cOk else cSub)
         goButton.text = if (active) "STOP STREAM" else "GO LIVE"
         goButton.background = rounded(if (active) cStop else cGo, dp(18))
+        if (active) problemCard.visibility = View.GONE
+    }
+
+    // ---------- Last problem card ----------
+
+    private fun refreshProblem() {
+        val p = getSharedPreferences("ff", Context.MODE_PRIVATE)
+        val crash = p.getString("crash", "") ?: ""
+        val live = p.getBoolean("live", false)
+        val stop = p.getString("lastStop", "") ?: ""
+
+        val sb = StringBuilder()
+        if (live && !StreamService.active) {
+            sb.append("The app was closed by Android while you were live. ")
+            sb.append("Set Battery to Unrestricted for FF Stream ")
+            sb.append("(Settings > Apps > FF Stream > Battery).\n\n")
+        }
+        if (stop.isNotEmpty() && stop != "Stream stopped") {
+            sb.append("Last stop reason: ").append(stop).append("\n\n")
+        }
+        if (crash.isNotEmpty()) {
+            sb.append("Crash details (touch and hold to copy):\n").append(crash)
+        }
+        val text = sb.toString().trim()
+        if (text.isEmpty() || StreamService.active) {
+            problemCard.visibility = View.GONE
+        } else {
+            problemText.text = text
+            problemCard.visibility = View.VISIBLE
+        }
+    }
+
+    private fun clearProblem() {
+        getSharedPreferences("ff", Context.MODE_PRIVATE).edit()
+            .remove("crash")
+            .remove("lastStop")
+            .putBoolean("live", false)
+            .apply()
+        problemCard.visibility = View.GONE
     }
 
     // ---------- YouTube chat login ----------
@@ -472,6 +547,12 @@ class MainActivity : Activity() {
     }
 
     private fun startStream(code: Int, data: Intent) {
+        // Forget old problems before a new stream
+        getSharedPreferences("ff", Context.MODE_PRIVATE).edit()
+            .remove("crash")
+            .remove("lastStop")
+            .apply()
+
         val fps = fpsList[fIdx]
         val (w, h) = when (qIdx) {
             0 -> 848 to 480
