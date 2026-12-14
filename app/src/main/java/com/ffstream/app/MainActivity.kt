@@ -2,6 +2,8 @@ package com.ffstream.app
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -36,6 +38,13 @@ class MainActivity : Activity() {
     private lateinit var keyInput: EditText
     private lateinit var statusText: TextView
     private lateinit var goButton: TextView
+
+    private lateinit var cidInput: EditText
+    private lateinit var csecInput: EditText
+    private lateinit var chatInfo: TextView
+    private lateinit var chatBtn: TextView
+    private var authBusy = false
+    @Volatile private var authGen = 0
 
     private val fpsList = listOf(30, 60, 90, 120)
     private var qIdx = 1
@@ -155,12 +164,42 @@ class MainActivity : Activity() {
         glp.topMargin = dp(20)
         root.addView(goButton, glp)
 
+        // YouTube chat card
+        val chatCard = card("YouTube chat (optional)")
+        cidInput = inputField("Client ID", false)
+        cidInput.setText(ChatClient.clientId(this))
+        chatCard.addView(cidInput)
+
+        csecInput = inputField("Client secret", true)
+        csecInput.setText(ChatClient.clientSecret(this))
+        chatCard.addView(csecInput, lp(dp(8)))
+
+        chatBtn = TextView(this)
+        chatBtn.textSize = 14f
+        chatBtn.typeface = Typeface.DEFAULT_BOLD
+        chatBtn.setTextColor(Color.WHITE)
+        chatBtn.gravity = Gravity.CENTER
+        chatBtn.setPadding(dp(8), dp(13), dp(8), dp(13))
+        chatBtn.setOnClickListener {
+            if (ChatClient.isConnected(this)) disconnectChat() else connectChat()
+        }
+        chatCard.addView(chatBtn, lp(dp(12)))
+
+        chatInfo = TextView(this)
+        chatInfo.textSize = 12f
+        chatInfo.setLineSpacing(0f, 1.15f)
+        chatInfo.setPadding(0, dp(10), 0, 0)
+        chatCard.addView(chatInfo)
+        root.addView(chatCard, lp(dp(16)))
+        refreshChatCard()
+
         val tip = TextView(this)
         tip.text = "Tips\n" +
             "• When Android asks what to share, choose \"Share one app\" and pick Free Fire. " +
             "This keeps the floating button and your notifications out of the stream.\n" +
             "• Turn on Do Not Disturb before you go live.\n" +
-            "• Use Wi-Fi if you can. 720p at 60 FPS uses about 2.4 GB per hour."
+            "• Use Wi-Fi if you can. 720p at 60 FPS uses about 2.4 GB per hour.\n" +
+            "• Chat works only after you tap Go Live in YouTube Studio."
         tip.textSize = 12f
         tip.setTextColor(cSub)
         tip.setLineSpacing(0f, 1.15f)
@@ -178,6 +217,7 @@ class MainActivity : Activity() {
         super.onResume()
         StreamService.listener = { text, active -> runOnUiThread { showStatus(text, active) } }
         showStatus(StreamService.lastStatus, StreamService.active)
+        refreshChatCard()
     }
 
     override fun onPause() {
@@ -191,6 +231,107 @@ class MainActivity : Activity() {
         goButton.text = if (active) "STOP STREAM" else "GO LIVE"
         goButton.background = rounded(if (active) cStop else cGo, dp(18))
     }
+
+    // ---------- YouTube chat login ----------
+
+    private fun showChatInfo(text: String, color: Int) {
+        chatInfo.text = text
+        chatInfo.setTextColor(color)
+    }
+
+    private fun refreshChatCard() {
+        val on = ChatClient.isConnected(this)
+        chatBtn.text = if (on) "Disconnect YouTube" else "Connect YouTube"
+        chatBtn.background = rounded(if (on) cStop else cAccent, dp(12))
+        if (on) {
+            showChatInfo("Connected. While you are live, tap the FF button and choose Open chat.", cOk)
+        } else if (!authBusy) {
+            showChatInfo(
+                "Paste the Client ID and Client secret from Google Cloud, then tap Connect. " +
+                    "The login lasts 7 days, then connect again.",
+                cSub
+            )
+        }
+    }
+
+    private fun copyText(t: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("code", t))
+    }
+
+    private fun connectChat() {
+        val id = cidInput.text.toString().trim()
+        val sec = csecInput.text.toString().trim()
+        if (id.isEmpty() || sec.isEmpty()) {
+            toast("Please paste both the Client ID and the Client secret")
+            return
+        }
+        ChatClient.saveCredentials(this, id, sec)
+        authGen++
+        val gen = authGen
+        authBusy = true
+        showChatInfo("Please wait...", cSub)
+        val app = applicationContext
+
+        Thread {
+            try {
+                val dc = ChatClient.startDeviceAuth(app)
+                runOnUiThread {
+                    copyText(dc.userCode)
+                    showChatInfo(
+                        "1. Google will open. If it does not, go to ${dc.url}\n" +
+                            "2. Enter this code: ${dc.userCode} (already copied)\n" +
+                            "3. Choose your YouTube account and tap Allow.\n" +
+                            "If Google says the app is not verified, tap Advanced, then Continue.",
+                        cText
+                    )
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(dc.url)))
+                    } catch (e: Exception) {
+                    }
+                }
+                var wait = maxOf(dc.interval, 5)
+                val end = System.currentTimeMillis() + dc.expiresIn * 1000L
+                var connected = false
+                while (gen == authGen && System.currentTimeMillis() < end) {
+                    Thread.sleep(wait * 1000L)
+                    if (gen != authGen) break
+                    val r = ChatClient.pollOnce(app, dc.deviceCode)
+                    if (r == 0) {
+                        connected = true
+                        break
+                    }
+                    if (r == 2) wait += 5
+                }
+                if (gen == authGen) {
+                    runOnUiThread {
+                        authBusy = false
+                        if (connected) {
+                            refreshChatCard()
+                        } else {
+                            showChatInfo("The code expired. Tap Connect YouTube to try again.", cStop)
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (gen == authGen) {
+                        authBusy = false
+                        showChatInfo("Error: ${e.message}", cStop)
+                    }
+                }
+            }
+        }.start()
+    }
+
+    private fun disconnectChat() {
+        authGen++
+        authBusy = false
+        ChatClient.disconnect(this)
+        refreshChatCard()
+    }
+
+    // ---------- Go live ----------
 
     private fun onGoLive() {
         if (keyInput.text.toString().trim().isEmpty()) {
@@ -315,6 +456,21 @@ class MainActivity : Activity() {
         )
         p.topMargin = top
         return p
+    }
+
+    private fun inputField(hint: String, secret: Boolean): EditText {
+        val e = EditText(this)
+        e.hint = hint
+        e.setHintTextColor(cSub)
+        e.setTextColor(cText)
+        e.textSize = 14f
+        e.maxLines = 1
+        e.inputType = InputType.TYPE_CLASS_TEXT or
+            (if (secret) InputType.TYPE_TEXT_VARIATION_PASSWORD
+            else InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD)
+        e.background = rounded(cField, dp(12))
+        e.setPadding(dp(14), dp(12), dp(14), dp(12))
+        return e
     }
 
     private fun card(title: String): LinearLayout {
