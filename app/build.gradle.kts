@@ -34,5 +34,5 @@ android {
 }
 
 dependencies {
-    implementation("com.github.pedroSG94/RootEncoder:library:2.6.6")
+    implementation("com.github.pedroSG94.RootEncoder:library:2.6.6")
 }
