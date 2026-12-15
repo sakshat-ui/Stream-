@@ -14,6 +14,19 @@ android {
         versionCode = 1
         versionName = "1.0"
     }
+
+    signingConfigs {
+        getByName("debug") {
+            val ks = rootProject.file("debug.keystore")
+            if (ks.exists()) {
+                storeFile = ks
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -21,5 +34,5 @@ android {
 }
 
 dependencies {
-    implementation("com.github.pedroSG94.RootEncoder:library:2.6.6")
+    implementation("com.github.pedroSG94/RootEncoder:library:2.6.6")
 }
