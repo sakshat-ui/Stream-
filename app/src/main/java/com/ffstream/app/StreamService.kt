@@ -80,6 +80,7 @@ class StreamService : Service(), ConnectChecker {
 
         @Volatile var active = false
         @Volatile var lastStatus = "Ready to go live"
+        @Volatile var liveUrl = ""
         @Volatile var listener: ((String, Boolean) -> Unit)? = null
 
         fun installCrashSaver(ctx: Context) {
@@ -99,6 +100,12 @@ class StreamService : Service(), ConnectChecker {
     private var gameOn = true
     private var screenMode = 0 // 0 = normal, 1 = screensaver, 2 = paused
     private var audioKey = ""
+
+    // Live on YouTube (no stream key mode)
+    private var broadcastId = ""
+    private var note = ""
+    @Volatile private var ytLive = false
+    @Volatile private var sessionGen = 0
 
     private var wm: WindowManager? = null
     private var overlayRoot: LinearLayout? = null
@@ -198,12 +205,17 @@ class StreamService : Service(), ConnectChecker {
         }
         active = true
         getSharedPreferences("ff", MODE_PRIVATE).edit().putBoolean("live", true).apply()
-        report("Connecting...", true)
+        report("Starting...", true)
 
         val code = i.getIntExtra("code", 0)
         @Suppress("DEPRECATION")
         val data = i.getParcelableExtra<Intent>("data")
+        val auto = i.getBooleanExtra("auto", false)
         val key = i.getStringExtra("key") ?: ""
+        val title = i.getStringExtra("title") ?: ""
+        val desc = i.getStringExtra("desc") ?: ""
+        val privacy = i.getStringExtra("privacy") ?: "public"
+        val thumb = i.getStringExtra("thumb") ?: ""
         val w = i.getIntExtra("w", 1280)
         val h = i.getIntExtra("h", 720)
         val fps = i.getIntExtra("fps", 30)
@@ -216,6 +228,12 @@ class StreamService : Service(), ConnectChecker {
         gameOn = mode != 2
         screenMode = 0
         audioKey = "$micOn-$gameOn"
+        broadcastId = ""
+        note = ""
+        ytLive = false
+        liveUrl = ""
+        sessionGen++
+        val myGen = sessionGen
 
         if (data == null) {
             stopSession("Screen permission was not given")
@@ -224,9 +242,57 @@ class StreamService : Service(), ConnectChecker {
 
         try {
             val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            val mp = mpm.getMediaProjection(code, data)
-            projection = mp
+            projection = mpm.getMediaProjection(code, data)
+        } catch (e: Exception) {
+            stopSession("Error: ${e.message}")
+            return
+        }
 
+        if (!auto) {
+            beginStreaming("rtmp://a.rtmp.youtube.com/live2/$key", w, h, fps, bitrate, mode)
+            return
+        }
+
+        report("Creating your live on YouTube...", true)
+        val app = applicationContext
+        Thread {
+            try {
+                val info = ChatClient.createLive(app, title, desc, privacy)
+                var tnote = ""
+                if (thumb.isNotEmpty()) {
+                    try {
+                        val f = java.io.File(thumb)
+                        if (f.exists()) ChatClient.uploadThumbnail(app, info.broadcastId, f.readBytes())
+                    } catch (e: Exception) {
+                        tnote = "Thumbnail was not set: ${e.message}"
+                    }
+                }
+                main.post {
+                    if (myGen == sessionGen && active) {
+                        broadcastId = info.broadcastId
+                        chatId = info.chatId
+                        liveUrl = "https://www.youtube.com/watch?v=" + info.broadcastId
+                        note = tnote
+                        beginStreaming(info.rtmpUrl, w, h, fps, bitrate, mode)
+                    } else {
+                        val id = info.broadcastId
+                        Thread { ChatClient.endBroadcast(app, id) }.start()
+                    }
+                }
+            } catch (e: Exception) {
+                val msg = e.message ?: "Unknown error"
+                main.post {
+                    if (myGen == sessionGen && active) {
+                        stopSession("Could not start your live: $msg")
+                    }
+                }
+            }
+        }.start()
+    }
+
+    private fun beginStreaming(url: String, w: Int, h: Int, fps: Int, bitrate: Int, mode: Int) {
+        val mp = projection ?: return
+        try {
             val gs = GenericStream(applicationContext, this, NoVideoSource(), MicrophoneSource())
             stream = gs
             gs.getStreamClient().setReTries(5)
@@ -248,7 +314,7 @@ class StreamService : Service(), ConnectChecker {
                 return
             }
             gs.getGlInterface().setCameraOrientation(0)
-            gs.startStream("rtmp://a.rtmp.youtube.com/live2/$key")
+            gs.startStream(url)
             showOverlay()
         } catch (e: Exception) {
             stopSession("Error: ${e.message}")
@@ -262,6 +328,41 @@ class StreamService : Service(), ConnectChecker {
         } catch (e: IllegalArgumentException) {
             false
         }
+    }
+
+    // Waits until YouTube accepts the video and moves the broadcast to "live"
+    private fun watchGoLive() {
+        val id = broadcastId
+        if (id.isEmpty()) return
+        val gen = sessionGen
+        val app = applicationContext
+        Thread {
+            var tries = 0
+            while (gen == sessionGen && tries < 25) {
+                try {
+                    val st = ChatClient.tryGoLive(app, id)
+                    if (st == "live") {
+                        ytLive = true
+                        main.post { if (gen == sessionGen) report("You are LIVE on YouTube", true) }
+                        return@Thread
+                    }
+                } catch (e: Exception) {
+                }
+                tries++
+                try {
+                    Thread.sleep(4000)
+                } catch (e: InterruptedException) {
+                    return@Thread
+                }
+            }
+            if (gen == sessionGen) {
+                main.post {
+                    if (gen == sessionGen) {
+                        report("Video is reaching YouTube, but the live did not start. Open YouTube Studio and tap Go live", true)
+                    }
+                }
+            }
+        }.start()
     }
 
     // ---------- Overlay (floating button and panel) ----------
@@ -688,7 +789,7 @@ class StreamService : Service(), ConnectChecker {
                     }
                 }
             } catch (e: Exception) {
-                chatId = ""
+                if (broadcastId.isEmpty()) chatId = ""
                 val msg = e.message ?: "Chat error"
                 main.post { if (gen == chatGen) setChatStatus("$msg (tap to retry)") }
             }
@@ -766,6 +867,7 @@ class StreamService : Service(), ConnectChecker {
     // ---------- Stop and status ----------
 
     private fun stopSession(msg: String, alert: Boolean = true) {
+        sessionGen++
         removeOverlay()
         try {
             stream?.let {
@@ -780,6 +882,18 @@ class StreamService : Service(), ConnectChecker {
         } catch (e: Throwable) {
         }
         projection = null
+
+        // End the live on YouTube too
+        val bid = broadcastId
+        if (bid.isNotEmpty()) {
+            val app = applicationContext
+            Thread { ChatClient.endBroadcast(app, bid) }.start()
+        }
+        broadcastId = ""
+        ytLive = false
+        liveUrl = ""
+        note = ""
+
         screenMode = 0
         chatId = ""
         active = false
@@ -806,7 +920,13 @@ class StreamService : Service(), ConnectChecker {
     override fun onConnectionStarted(url: String) {}
 
     override fun onConnectionSuccess() {
-        if (active) report("You are LIVE", true)
+        if (!active) return
+        if (broadcastId.isNotEmpty()) {
+            report("Connected. Waiting for YouTube to go live...", true)
+            watchGoLive()
+        } else {
+            report("You are LIVE", true)
+        }
     }
 
     override fun onConnectionFailed(reason: String) {
@@ -819,7 +939,13 @@ class StreamService : Service(), ConnectChecker {
     }
 
     override fun onNewBitrate(bitrate: Long) {
-        if (active) report("LIVE  |  ${bitrate / 1000} kbps", true)
+        if (!active) return
+        val base = if (broadcastId.isNotEmpty() && !ytLive) {
+            "Connected. Waiting for YouTube to go live..."
+        } else {
+            "LIVE  |  ${bitrate / 1000} kbps"
+        }
+        report(if (note.isNotEmpty()) base + "\n" + note else base, true)
     }
 
     override fun onDisconnect() {}
