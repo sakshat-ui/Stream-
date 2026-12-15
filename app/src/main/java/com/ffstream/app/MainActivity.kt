@@ -7,7 +7,12 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.projection.MediaProjectionManager
@@ -23,6 +28,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.io.File
 
 class MainActivity : Activity() {
 
@@ -36,12 +42,21 @@ class MainActivity : Activity() {
     private val cStop = Color.parseColor("#C75B66")
     private val cOk = Color.parseColor("#4FD1A5")
 
-    private lateinit var keyInput: EditText
     private lateinit var statusText: TextView
+    private lateinit var linkText: TextView
     private lateinit var goButton: TextView
 
     private lateinit var problemCard: LinearLayout
     private lateinit var problemText: TextView
+
+    private lateinit var modeCard: LinearLayout
+    private lateinit var detailsCard: LinearLayout
+    private lateinit var keyCard: LinearLayout
+    private lateinit var keyInput: EditText
+    private lateinit var titleInput: EditText
+    private lateinit var descInput: EditText
+    private lateinit var thumbInfo: TextView
+    private lateinit var kbpsInput: EditText
 
     private lateinit var cidInput: EditText
     private lateinit var csecInput: EditText
@@ -52,9 +67,13 @@ class MainActivity : Activity() {
     @Volatile private var authGen = 0
 
     private val fpsList = listOf(30, 60, 90, 120)
+    private val privacyList = listOf("public", "unlisted", "private")
     private var qIdx = 1
     private var fIdx = 0
     private var aIdx = 0
+    private var modeIdx = 0
+    private var privIdx = 0
+    private var brIdx = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -66,6 +85,9 @@ class MainActivity : Activity() {
         qIdx = prefs.getInt("q", 1).coerceIn(0, 2)
         fIdx = prefs.getInt("f", 0).coerceIn(0, 3)
         aIdx = prefs.getInt("a", 0).coerceIn(0, 2)
+        modeIdx = prefs.getInt("mode", 0).coerceIn(0, 1)
+        privIdx = prefs.getInt("priv", 0).coerceIn(0, 2)
+        brIdx = prefs.getInt("br", 0).coerceIn(0, 1)
 
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
@@ -90,6 +112,18 @@ class MainActivity : Activity() {
         statusText.setPadding(dp(14), dp(10), dp(14), dp(10))
         statusText.background = rounded(cCard, dp(20))
         root.addView(statusText, lp(0))
+
+        linkText = TextView(this)
+        linkText.text = "Copy live link"
+        linkText.textSize = 13f
+        linkText.setTextColor(cAccent)
+        linkText.setPadding(dp(14), dp(10), dp(14), dp(2))
+        linkText.setOnClickListener {
+            copyText(StreamService.liveUrl)
+            toast("Live link copied")
+        }
+        linkText.visibility = View.GONE
+        root.addView(linkText)
 
         // Last problem card (only shows when something went wrong)
         problemCard = LinearLayout(this)
@@ -119,8 +153,88 @@ class MainActivity : Activity() {
         problemCard.visibility = View.GONE
         root.addView(problemCard, lp(dp(12)))
 
-        // Stream key card
-        val keyCard = card("Stream key")
+        // YouTube account card
+        val ytCard = card("YouTube account")
+        cidInput = inputField("Client ID", false)
+        cidInput.setText(ChatClient.clientId(this))
+        ytCard.addView(cidInput)
+
+        csecInput = inputField("Client secret", true)
+        csecInput.setText(ChatClient.clientSecret(this))
+        ytCard.addView(csecInput, lp(dp(8)))
+
+        chatBtn = TextView(this)
+        chatBtn.textSize = 14f
+        chatBtn.typeface = Typeface.DEFAULT_BOLD
+        chatBtn.setTextColor(Color.WHITE)
+        chatBtn.gravity = Gravity.CENTER
+        chatBtn.setPadding(dp(8), dp(13), dp(8), dp(13))
+        chatBtn.setOnClickListener {
+            if (ChatClient.isConnected(this)) disconnectChat() else connectChat()
+        }
+        ytCard.addView(chatBtn, lp(dp(12)))
+
+        chatInfo = TextView(this)
+        chatInfo.textSize = 12f
+        chatInfo.setLineSpacing(0f, 1.15f)
+        chatInfo.setPadding(0, dp(10), 0, 0)
+        ytCard.addView(chatInfo)
+        root.addView(ytCard, lp(dp(14)))
+
+        // Go live mode card (only when YouTube is connected)
+        modeCard = card("Go live mode")
+        modeCard.addView(chipRow(listOf("Auto (no key)", "Stream key"), modeIdx) {
+            modeIdx = it
+            updateVisibility()
+        })
+        val modeHelp = TextView(this)
+        modeHelp.text = "Auto: the app creates the live on your channel by itself. " +
+            "Use Stream key only if Auto does not work."
+        modeHelp.textSize = 12f
+        modeHelp.setTextColor(cSub)
+        modeHelp.setPadding(0, dp(10), 0, 0)
+        modeCard.addView(modeHelp)
+        root.addView(modeCard, lp(dp(12)))
+
+        // Live details card (Auto mode)
+        detailsCard = card("Your live")
+        detailsCard.addView(smallLabel("Title", false))
+        titleInput = textField("Example: Free Fire ranked push", false)
+        titleInput.setText(prefs.getString("title", ""))
+        detailsCard.addView(titleInput)
+
+        detailsCard.addView(smallLabel("Description (optional)", true))
+        descInput = textField("Tell viewers about your live", true)
+        descInput.setText(prefs.getString("desc", ""))
+        detailsCard.addView(descInput)
+
+        detailsCard.addView(smallLabel("Who can watch", true))
+        detailsCard.addView(chipRow(listOf("Public", "Unlisted", "Private"), privIdx) { privIdx = it })
+
+        detailsCard.addView(smallLabel("Thumbnail", true))
+        val thumbRow = LinearLayout(this)
+        thumbRow.orientation = LinearLayout.HORIZONTAL
+        val pick = pillButton("Choose image", cAccent, Color.WHITE)
+        pick.setOnClickListener { pickImage() }
+        thumbRow.addView(pick)
+        val remove = pillButton("Remove", cField, cSub)
+        remove.setOnClickListener { removeThumb() }
+        val rlp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        rlp.marginStart = dp(8)
+        thumbRow.addView(remove, rlp)
+        detailsCard.addView(thumbRow)
+        thumbInfo = TextView(this)
+        thumbInfo.textSize = 12f
+        thumbInfo.setPadding(0, dp(8), 0, 0)
+        detailsCard.addView(thumbInfo)
+        refreshThumb()
+        root.addView(detailsCard, lp(dp(12)))
+
+        // Stream key card (Stream key mode, or when YouTube is not connected)
+        keyCard = card("Stream key")
         val keyRow = LinearLayout(this)
         keyRow.orientation = LinearLayout.HORIZONTAL
         keyRow.gravity = Gravity.CENTER_VERTICAL
@@ -162,7 +276,7 @@ class MainActivity : Activity() {
         keyHelp.setTextColor(cSub)
         keyHelp.setPadding(0, dp(10), 0, 0)
         keyCard.addView(keyHelp)
-        root.addView(keyCard, lp(dp(14)))
+        root.addView(keyCard, lp(dp(12)))
 
         // Video quality card
         val qCard = card("Video quality")
@@ -179,6 +293,32 @@ class MainActivity : Activity() {
         fHelp.setPadding(0, dp(10), 0, 0)
         fCard.addView(fHelp)
         root.addView(fCard, lp(dp(12)))
+
+        // Bitrate card
+        val bCard = card("Bitrate")
+        bCard.addView(chipRow(listOf("Auto", "Custom"), brIdx) {
+            brIdx = it
+            updateVisibility()
+        })
+        kbpsInput = EditText(this)
+        kbpsInput.hint = "kbps, for example 4500"
+        kbpsInput.setHintTextColor(cSub)
+        kbpsInput.setTextColor(cText)
+        kbpsInput.textSize = 14f
+        kbpsInput.maxLines = 1
+        kbpsInput.inputType = InputType.TYPE_CLASS_NUMBER
+        kbpsInput.background = rounded(cField, dp(12))
+        kbpsInput.setPadding(dp(14), dp(12), dp(14), dp(12))
+        kbpsInput.setText(prefs.getString("kbps", ""))
+        bCard.addView(kbpsInput, lp(dp(10)))
+        val bHelp = TextView(this)
+        bHelp.text = "Auto picks a good value. For custom, try 3500 to 6000 for 720p and 6000 to 9000 " +
+            "for 1080p. A higher number needs faster internet."
+        bHelp.textSize = 12f
+        bHelp.setTextColor(cSub)
+        bHelp.setPadding(0, dp(10), 0, 0)
+        bCard.addView(bHelp)
+        root.addView(bCard, lp(dp(12)))
 
         // Sound card
         val aCard = card("Sound")
@@ -198,42 +338,15 @@ class MainActivity : Activity() {
         glp.topMargin = dp(20)
         root.addView(goButton, glp)
 
-        // YouTube chat card
-        val chatCard = card("YouTube chat (optional)")
-        cidInput = inputField("Client ID", false)
-        cidInput.setText(ChatClient.clientId(this))
-        chatCard.addView(cidInput)
-
-        csecInput = inputField("Client secret", true)
-        csecInput.setText(ChatClient.clientSecret(this))
-        chatCard.addView(csecInput, lp(dp(8)))
-
-        chatBtn = TextView(this)
-        chatBtn.textSize = 14f
-        chatBtn.typeface = Typeface.DEFAULT_BOLD
-        chatBtn.setTextColor(Color.WHITE)
-        chatBtn.gravity = Gravity.CENTER
-        chatBtn.setPadding(dp(8), dp(13), dp(8), dp(13))
-        chatBtn.setOnClickListener {
-            if (ChatClient.isConnected(this)) disconnectChat() else connectChat()
-        }
-        chatCard.addView(chatBtn, lp(dp(12)))
-
-        chatInfo = TextView(this)
-        chatInfo.textSize = 12f
-        chatInfo.setLineSpacing(0f, 1.15f)
-        chatInfo.setPadding(0, dp(10), 0, 0)
-        chatCard.addView(chatInfo)
-        root.addView(chatCard, lp(dp(16)))
-        refreshChatCard()
-
         val tip = TextView(this)
         tip.text = "Tips\n" +
+            "• With YouTube connected you do not need a stream key. The app creates the live " +
+            "for you and ends it when you stop.\n" +
+            "• For your first test, choose Unlisted so only people with the link can watch.\n" +
             "• When Android asks what to share, choose \"Share one app\" and pick Free Fire. " +
             "This keeps the floating button and your notifications out of the stream.\n" +
             "• Turn on Do Not Disturb before you go live.\n" +
             "• Use Wi-Fi if you can. 720p at 60 FPS uses about 2.4 GB per hour.\n" +
-            "• Chat works only after you tap Go Live in YouTube Studio.\n" +
             "• Set Settings > Apps > FF Stream > Battery to Unrestricted, " +
             "so Android does not close the app during a long stream."
         tip.textSize = 12f
@@ -247,6 +360,9 @@ class MainActivity : Activity() {
         scroll.isFillViewport = true
         scroll.addView(root)
         setContentView(scroll)
+
+        refreshChatCard()
+        updateVisibility()
     }
 
     override fun onResume() {
@@ -259,6 +375,7 @@ class MainActivity : Activity() {
             .isNotEmpty()
         if (pending && !ChatClient.isConnected(this)) startPolling()
         refreshChatCard()
+        updateVisibility()
     }
 
     override fun onPause() {
@@ -272,6 +389,94 @@ class MainActivity : Activity() {
         goButton.text = if (active) "STOP STREAM" else "GO LIVE"
         goButton.background = rounded(if (active) cStop else cGo, dp(18))
         if (active) problemCard.visibility = View.GONE
+        linkText.visibility =
+            if (active && StreamService.liveUrl.isNotEmpty()) View.VISIBLE else View.GONE
+    }
+
+    private fun isAuto(): Boolean = ChatClient.isConnected(this) && modeIdx == 0
+
+    private fun updateVisibility() {
+        val connected = ChatClient.isConnected(this)
+        val auto = connected && modeIdx == 0
+        modeCard.visibility = if (connected) View.VISIBLE else View.GONE
+        detailsCard.visibility = if (auto) View.VISIBLE else View.GONE
+        keyCard.visibility = if (auto) View.GONE else View.VISIBLE
+        kbpsInput.visibility = if (brIdx == 1) View.VISIBLE else View.GONE
+        val fields = if (connected) View.GONE else View.VISIBLE
+        cidInput.visibility = fields
+        csecInput.visibility = fields
+    }
+
+    // ---------- Thumbnail ----------
+
+    private fun refreshThumb() {
+        val path = getSharedPreferences("ff", Context.MODE_PRIVATE).getString("thumb", "") ?: ""
+        if (path.isNotEmpty() && File(path).exists()) {
+            thumbInfo.text = "Thumbnail is ready."
+            thumbInfo.setTextColor(cOk)
+        } else {
+            thumbInfo.text = "No thumbnail. YouTube will pick one for you."
+            thumbInfo.setTextColor(cSub)
+        }
+    }
+
+    private fun pickImage() {
+        val i = Intent(Intent.ACTION_GET_CONTENT)
+        i.type = "image/*"
+        i.addCategory(Intent.CATEGORY_OPENABLE)
+        startActivityForResult(Intent.createChooser(i, "Choose a thumbnail"), 3)
+    }
+
+    private fun removeThumb() {
+        val p = getSharedPreferences("ff", Context.MODE_PRIVATE)
+        val path = p.getString("thumb", "") ?: ""
+        if (path.isNotEmpty()) File(path).delete()
+        p.edit().remove("thumb").apply()
+        refreshThumb()
+    }
+
+    private fun prepareThumb(uri: Uri) {
+        thumbInfo.text = "Preparing the image..."
+        thumbInfo.setTextColor(cSub)
+        Thread {
+            try {
+                val bounds = BitmapFactory.Options()
+                bounds.inJustDecodeBounds = true
+                contentResolver.openInputStream(uri).use { BitmapFactory.decodeStream(it, null, bounds) }
+                var sample = 1
+                while (bounds.outWidth / sample > 2600 || bounds.outHeight / sample > 1500) sample *= 2
+                val o2 = BitmapFactory.Options()
+                o2.inSampleSize = sample
+                val src = contentResolver.openInputStream(uri).use {
+                    BitmapFactory.decodeStream(it, null, o2)
+                } ?: throw Exception("Could not read the image")
+
+                // Crop the middle part to 16:9 and make it 1280 x 720
+                val tw = 1280
+                val th = 720
+                val scale = maxOf(tw / src.width.toFloat(), th / src.height.toFloat())
+                val cw = minOf((tw / scale).toInt(), src.width)
+                val ch = minOf((th / scale).toInt(), src.height)
+                val x = (src.width - cw) / 2
+                val y = (src.height - ch) / 2
+                val outBmp = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(outBmp)
+                canvas.drawBitmap(
+                    src, Rect(x, y, x + cw, y + ch), Rect(0, 0, tw, th),
+                    Paint(Paint.FILTER_BITMAP_FLAG)
+                )
+                val file = File(filesDir, "thumb.jpg")
+                file.outputStream().use { outBmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+                getSharedPreferences("ff", Context.MODE_PRIVATE).edit()
+                    .putString("thumb", file.absolutePath).apply()
+                runOnUiThread { refreshThumb() }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    thumbInfo.text = "Could not use this image: ${e.message}"
+                    thumbInfo.setTextColor(cStop)
+                }
+            }
+        }.start()
     }
 
     // ---------- Last problem card ----------
@@ -312,7 +517,7 @@ class MainActivity : Activity() {
         problemCard.visibility = View.GONE
     }
 
-    // ---------- YouTube chat login ----------
+    // ---------- YouTube login ----------
 
     private fun showChatInfo(text: String, color: Int) {
         chatInfo.text = text
@@ -338,7 +543,11 @@ class MainActivity : Activity() {
         chatBtn.text = if (on) "Disconnect YouTube" else "Connect YouTube"
         chatBtn.background = rounded(if (on) cStop else cAccent, dp(12))
         if (on) {
-            showChatInfo("Connected. While you are live, tap the FF button and choose Open chat.", cOk)
+            showChatInfo(
+                "Connected. You can go live without a stream key. " +
+                    "While live, tap the FF button and choose Open chat.",
+                cOk
+            )
         } else if (chatError.isNotEmpty()) {
             showChatInfo(chatError, cStop)
         } else if (authBusy) {
@@ -350,11 +559,12 @@ class MainActivity : Activity() {
                 cSub
             )
         }
+        updateVisibility()
     }
 
     private fun copyText(t: String) {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("code", t))
+        cm.setPrimaryClip(ClipData.newPlainText("text", t))
     }
 
     private fun connectChat() {
@@ -487,8 +697,8 @@ class MainActivity : Activity() {
     // ---------- Go live ----------
 
     private fun onGoLive() {
-        if (keyInput.text.toString().trim().isEmpty()) {
-            toast("Please paste your YouTube stream key first")
+        if (!isAuto() && keyInput.text.toString().trim().isEmpty()) {
+            toast("Please paste your stream key, or connect YouTube")
             return
         }
         saveSettings()
@@ -543,6 +753,9 @@ class MainActivity : Activity() {
             } else {
                 toast("Screen sharing was not allowed")
             }
+        } else if (requestCode == 3) {
+            val u = data?.data
+            if (resultCode == RESULT_OK && u != null) prepareThumb(u)
         }
     }
 
@@ -570,116 +783,19 @@ class MainActivity : Activity() {
             90 -> 1.8
             else -> 2.0
         }
-        val kbps = minOf((baseKbps * mult).toInt(), 9000)
+        val autoKbps = minOf((baseKbps * mult).toInt(), 9000)
+        val kbps = if (brIdx == 1) {
+            (kbpsInput.text.toString().trim().toIntOrNull() ?: autoKbps).coerceIn(500, 15000)
+        } else {
+            autoKbps
+        }
+
+        val thumb = getSharedPreferences("ff", Context.MODE_PRIVATE).getString("thumb", "") ?: ""
 
         val i = Intent(this, StreamService::class.java)
         i.action = StreamService.ACTION_START
         i.putExtra("code", code)
         i.putExtra("data", data)
+        i.putExtra("auto", isAuto())
         i.putExtra("key", keyInput.text.toString().trim())
-        i.putExtra("w", w)
-        i.putExtra("h", h)
-        i.putExtra("fps", fps)
-        i.putExtra("bitrate", kbps * 1000)
-        i.putExtra("mode", aIdx)
-        startForegroundService(i)
-        moveTaskToBack(true)
-    }
-
-    private fun stopStream() {
-        startService(Intent(this, StreamService::class.java).setAction(StreamService.ACTION_STOP))
-    }
-
-    private fun saveSettings() {
-        getSharedPreferences("ff", Context.MODE_PRIVATE).edit()
-            .putString("key", keyInput.text.toString().trim())
-            .putInt("q", qIdx)
-            .putInt("f", fIdx)
-            .putInt("a", aIdx)
-            .apply()
-    }
-
-    // ---------- Small design helpers ----------
-
-    private fun rounded(color: Int, radius: Int): GradientDrawable {
-        val g = GradientDrawable()
-        g.setColor(color)
-        g.cornerRadius = radius.toFloat()
-        return g
-    }
-
-    private fun lp(top: Int): LinearLayout.LayoutParams {
-        val p = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        )
-        p.topMargin = top
-        return p
-    }
-
-    private fun inputField(hint: String, secret: Boolean): EditText {
-        val e = EditText(this)
-        e.hint = hint
-        e.setHintTextColor(cSub)
-        e.setTextColor(cText)
-        e.textSize = 14f
-        e.maxLines = 1
-        e.inputType = InputType.TYPE_CLASS_TEXT or
-            (if (secret) InputType.TYPE_TEXT_VARIATION_PASSWORD
-            else InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD)
-        e.background = rounded(cField, dp(12))
-        e.setPadding(dp(14), dp(12), dp(14), dp(12))
-        return e
-    }
-
-    private fun card(title: String): LinearLayout {
-        val c = LinearLayout(this)
-        c.orientation = LinearLayout.VERTICAL
-        c.setPadding(dp(16), dp(14), dp(16), dp(16))
-        c.background = rounded(cCard, dp(18))
-        val t = TextView(this)
-        t.text = title.uppercase()
-        t.textSize = 12f
-        t.setTextColor(cSub)
-        t.letterSpacing = 0.08f
-        t.setPadding(0, 0, 0, dp(10))
-        c.addView(t)
-        return c
-    }
-
-    private fun chipRow(labels: List<String>, selected: Int, onPick: (Int) -> Unit): LinearLayout {
-        val row = LinearLayout(this)
-        row.orientation = LinearLayout.HORIZONTAL
-        val chips = ArrayList<TextView>()
-
-        fun paint(sel: Int) {
-            chips.forEachIndexed { i, c ->
-                val on = i == sel
-                c.setTextColor(if (on) Color.WHITE else cSub)
-                c.background = rounded(if (on) cAccent else cField, dp(12))
-            }
-        }
-
-        labels.forEachIndexed { i, label ->
-            val c = TextView(this)
-            c.text = label
-            c.textSize = 13f
-            c.gravity = Gravity.CENTER
-            c.setPadding(dp(4), dp(12), dp(4), dp(12))
-            c.setOnClickListener {
-                paint(i)
-                onPick(i)
-            }
-            val p = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            p.marginEnd = dp(6)
-            row.addView(c, p)
-            chips.add(c)
-        }
-        paint(selected)
-        return row
-    }
-
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
-
-    private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_SHORT).show()
-}
+        i.putExtra("title", titleInput
