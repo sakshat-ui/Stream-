@@ -162,11 +162,22 @@ class StreamService : Service(), ConnectChecker {
             .setOngoing(true)
             .addAction(stopAction)
             .build()
-        startForeground(
-            NOTIFY_ID, n,
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-        )
+                try {
+            startForeground(
+                NOTIFY_ID, n,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            )
+        } catch (e: Exception) {
+            startForeground(
+                NOTIFY_ID, n,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            )
+        }
+        
+            
+    
+        
     }
 
     private fun alertStopped(msg: String) {
