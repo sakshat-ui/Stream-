@@ -5,6 +5,10 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 object ChatClient {
 
@@ -22,6 +26,8 @@ object ChatClient {
     )
 
     class Page(val msgs: List<Msg>, val nextToken: String, val waitMs: Long)
+
+    class LiveInfo(val broadcastId: String, val chatId: String, val rtmpUrl: String)
 
     private fun prefs(ctx: Context) =
         ctx.applicationContext.getSharedPreferences("ffchat", Context.MODE_PRIVATE)
@@ -48,10 +54,10 @@ object ChatClient {
             URLEncoder.encode(it.first, "UTF-8") + "=" + URLEncoder.encode(it.second, "UTF-8")
         }
 
-    private fun http(
+    private fun httpRaw(
         method: String,
         url: String,
-        body: String?,
+        body: ByteArray?,
         contentType: String?,
         token: String?
     ): Pair<Int, String> {
@@ -59,13 +65,14 @@ object ChatClient {
         try {
             c.requestMethod = method
             c.connectTimeout = 15000
-            c.readTimeout = 20000
+            c.readTimeout = 30000
             c.setRequestProperty("Accept", "application/json")
             if (token != null) c.setRequestProperty("Authorization", "Bearer $token")
             if (body != null) {
                 c.doOutput = true
                 if (contentType != null) c.setRequestProperty("Content-Type", contentType)
-                c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                c.setFixedLengthStreamingMode(body.size)
+                c.outputStream.use { it.write(body) }
             }
             val code = c.responseCode
             val stream = if (code in 200..299) c.inputStream else c.errorStream
@@ -75,6 +82,15 @@ object ChatClient {
             c.disconnect()
         }
     }
+
+    private fun http(
+        method: String,
+        url: String,
+        body: String?,
+        contentType: String?,
+        token: String?
+    ): Pair<Int, String> =
+        httpRaw(method, url, body?.toByteArray(Charsets.UTF_8), contentType, token)
 
     private fun apiError(text: String, code: Int): String {
         return try {
@@ -86,6 +102,9 @@ object ChatClient {
                 "liveChatEnded" -> "The live chat has ended"
                 "liveChatDisabled" -> "Live chat is turned off for this stream"
                 "rateLimitExceeded" -> "Too fast. Please wait a moment"
+                "liveStreamingNotEnabled" ->
+                    "Live streaming is not enabled on your channel. Turn it on in YouTube Studio"
+                "invalidTitle" -> "The title is not allowed. Please change it"
                 else -> e.optString("message", "Error $code")
             }
         } catch (ex: Exception) {
@@ -181,6 +200,148 @@ object ChatClient {
         val at = j.getString("access_token")
         saveTokens(ctx, "", at, j.optInt("expires_in", 3600))
         return at
+    }
+
+    // ---------- Go live without a stream key ----------
+
+    // Creates a live broadcast on your channel and returns the address to send video to
+    fun createLive(ctx: Context, title: String, description: String, privacy: String): LiveInfo {
+        val token = accessToken(ctx)
+
+        // 1. Find a stream we can reuse (or make a new one)
+        var streamId = ""
+        var rtmp = ""
+        val (lc, lt) = http(
+            "GET", "$API/liveStreams?part=id,snippet,cdn&mine=true&maxResults=50",
+            null, null, token
+        )
+        if (lc != 200) throw Exception(apiError(lt, lc))
+        val sItems = JSONObject(lt).optJSONArray("items")
+        if (sItems != null) {
+            for (i in 0 until sItems.length()) {
+                val s = sItems.getJSONObject(i)
+                val cdn = s.optJSONObject("cdn") ?: continue
+                if (cdn.optString("ingestionType") != "rtmp") continue
+                if (cdn.optString("frameRate") != "variable") continue
+                val info = cdn.optJSONObject("ingestionInfo") ?: continue
+                streamId = s.getString("id")
+                rtmp = info.getString("ingestionAddress") + "/" + info.getString("streamName")
+                break
+            }
+        }
+        if (streamId.isEmpty()) {
+            val sBody = JSONObject()
+                .put("snippet", JSONObject().put("title", "FF Stream"))
+                .put(
+                    "cdn", JSONObject()
+                        .put("frameRate", "variable")
+                        .put("ingestionType", "rtmp")
+                        .put("resolution", "variable")
+                )
+                .put("contentDetails", JSONObject().put("isReusable", true))
+                .toString()
+            val (sc, st) = http(
+                "POST", "$API/liveStreams?part=snippet,cdn,contentDetails,status",
+                sBody, "application/json; charset=UTF-8", token
+            )
+            if (sc !in 200..299) throw Exception(apiError(st, sc))
+            val sj = JSONObject(st)
+            val info = sj.getJSONObject("cdn").getJSONObject("ingestionInfo")
+            streamId = sj.getString("id")
+            rtmp = info.getString("ingestionAddress") + "/" + info.getString("streamName")
+        }
+
+        // 2. Create the broadcast (title, privacy, auto start and auto stop)
+        val iso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+        iso.timeZone = TimeZone.getTimeZone("UTC")
+        val cleanTitle = title.replace("<", "").replace(">", "").trim().take(100)
+        val cleanDesc = description.replace("<", "").replace(">", "").trim().take(4900)
+        val bBody = JSONObject()
+            .put(
+                "snippet", JSONObject()
+                    .put("title", if (cleanTitle.isEmpty()) "Free Fire live" else cleanTitle)
+                    .put("description", cleanDesc)
+                    .put("scheduledStartTime", iso.format(Date()))
+            )
+            .put(
+                "status", JSONObject()
+                    .put("privacyStatus", privacy)
+                    .put("selfDeclaredMadeForKids", false)
+            )
+            .put(
+                "contentDetails", JSONObject()
+                    .put("enableAutoStart", true)
+                    .put("enableAutoStop", true)
+                    .put("recordFromStart", true)
+                    .put("monitorStream", JSONObject().put("enableMonitorStream", false))
+            )
+            .toString()
+        val (bc, bt) = http(
+            "POST", "$API/liveBroadcasts?part=snippet,contentDetails,status",
+            bBody, "application/json; charset=UTF-8", token
+        )
+        if (bc !in 200..299) throw Exception(apiError(bt, bc))
+        val bj = JSONObject(bt)
+        val broadcastId = bj.getString("id")
+        val chatId = bj.optJSONObject("snippet")?.optString("liveChatId", "") ?: ""
+
+        // 3. Connect the broadcast to the stream
+        val (nc, nt) = http(
+            "POST",
+            "$API/liveBroadcasts/bind?id=${URLEncoder.encode(broadcastId, "UTF-8")}" +
+                "&streamId=${URLEncoder.encode(streamId, "UTF-8")}&part=id,contentDetails",
+            "", null, token
+        )
+        if (nc !in 200..299) throw Exception(apiError(nt, nc))
+
+        return LiveInfo(broadcastId, chatId, rtmp)
+    }
+
+    fun uploadThumbnail(ctx: Context, videoId: String, jpeg: ByteArray) {
+        val token = accessToken(ctx)
+        val (code, text) = httpRaw(
+            "POST",
+            "https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=" +
+                URLEncoder.encode(videoId, "UTF-8") + "&uploadType=media",
+            jpeg, "image/jpeg", token
+        )
+        if (code !in 200..299) throw Exception(apiError(text, code))
+    }
+
+    // Moves the broadcast towards "live". Returns the current state text.
+    fun tryGoLive(ctx: Context, broadcastId: String): String {
+        val token = accessToken(ctx)
+        val id = URLEncoder.encode(broadcastId, "UTF-8")
+        val (code, text) = http("GET", "$API/liveBroadcasts?part=status&id=$id", null, null, token)
+        if (code != 200) throw Exception(apiError(text, code))
+        val items = JSONObject(text).optJSONArray("items")
+        if (items == null || items.length() == 0) return "unknown"
+        val st = items.getJSONObject(0).getJSONObject("status").optString("lifeCycleStatus", "")
+        if (st == "ready" || st == "testing") {
+            val (tc, _) = http(
+                "POST", "$API/liveBroadcasts/transition?broadcastStatus=live&id=$id&part=status",
+                "", null, token
+            )
+            if (tc !in 200..299 && st == "ready") {
+                http(
+                    "POST", "$API/liveBroadcasts/transition?broadcastStatus=testing&id=$id&part=status",
+                    "", null, token
+                )
+            }
+        }
+        return st
+    }
+
+    fun endBroadcast(ctx: Context, broadcastId: String) {
+        try {
+            val token = accessToken(ctx)
+            val id = URLEncoder.encode(broadcastId, "UTF-8")
+            http(
+                "POST", "$API/liveBroadcasts/transition?broadcastStatus=complete&id=$id&part=status",
+                "", null, token
+            )
+        } catch (e: Exception) {
+        }
     }
 
     // ---------- Live chat ----------
