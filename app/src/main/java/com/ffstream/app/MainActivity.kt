@@ -798,4 +798,159 @@ class MainActivity : Activity() {
         i.putExtra("data", data)
         i.putExtra("auto", isAuto())
         i.putExtra("key", keyInput.text.toString().trim())
-        i.putExtra("title", titleInput
+        i.putExtra("title", titleInput.text.toString().trim())
+        i.putExtra("desc", descInput.text.toString().trim())
+        i.putExtra("privacy", privacyList[privIdx])
+        i.putExtra("thumb", if (File(thumb).exists()) thumb else "")
+        i.putExtra("w", w)
+        i.putExtra("h", h)
+        i.putExtra("fps", fps)
+        i.putExtra("bitrate", kbps * 1000)
+        i.putExtra("mode", aIdx)
+        startForegroundService(i)
+        moveTaskToBack(true)
+    }
+
+    private fun stopStream() {
+        startService(Intent(this, StreamService::class.java).setAction(StreamService.ACTION_STOP))
+    }
+
+    private fun saveSettings() {
+        getSharedPreferences("ff", Context.MODE_PRIVATE).edit()
+            .putString("key", keyInput.text.toString().trim())
+            .putString("title", titleInput.text.toString().trim())
+            .putString("desc", descInput.text.toString().trim())
+            .putString("kbps", kbpsInput.text.toString().trim())
+            .putInt("q", qIdx)
+            .putInt("f", fIdx)
+            .putInt("a", aIdx)
+            .putInt("mode", modeIdx)
+            .putInt("priv", privIdx)
+            .putInt("br", brIdx)
+            .apply()
+    }
+
+    // ---------- Small design helpers ----------
+
+    private fun rounded(color: Int, radius: Int): GradientDrawable {
+        val g = GradientDrawable()
+        g.setColor(color)
+        g.cornerRadius = radius.toFloat()
+        return g
+    }
+
+    private fun lp(top: Int): LinearLayout.LayoutParams {
+        val p = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        p.topMargin = top
+        return p
+    }
+
+    private fun smallLabel(text: String, space: Boolean): TextView {
+        val t = TextView(this)
+        t.text = text
+        t.textSize = 12f
+        t.setTextColor(cSub)
+        t.setPadding(0, if (space) dp(14) else 0, 0, dp(6))
+        return t
+    }
+
+    private fun pillButton(text: String, bg: Int, fg: Int): TextView {
+        val t = TextView(this)
+        t.text = text
+        t.textSize = 13f
+        t.setTextColor(fg)
+        t.gravity = Gravity.CENTER
+        t.setPadding(dp(16), dp(10), dp(16), dp(10))
+        t.background = rounded(bg, dp(12))
+        return t
+    }
+
+    private fun textField(hint: String, multi: Boolean): EditText {
+        val e = EditText(this)
+        e.hint = hint
+        e.setHintTextColor(cSub)
+        e.setTextColor(cText)
+        e.textSize = 14f
+        e.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
+            (if (multi) InputType.TYPE_TEXT_FLAG_MULTI_LINE else 0)
+        if (multi) {
+            e.minLines = 2
+            e.maxLines = 4
+            e.gravity = Gravity.TOP or Gravity.START
+        } else {
+            e.maxLines = 1
+        }
+        e.background = rounded(cField, dp(12))
+        e.setPadding(dp(14), dp(12), dp(14), dp(12))
+        return e
+    }
+
+    private fun inputField(hint: String, secret: Boolean): EditText {
+        val e = EditText(this)
+        e.hint = hint
+        e.setHintTextColor(cSub)
+        e.setTextColor(cText)
+        e.textSize = 14f
+        e.maxLines = 1
+        e.inputType = InputType.TYPE_CLASS_TEXT or
+            (if (secret) InputType.TYPE_TEXT_VARIATION_PASSWORD
+            else InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD)
+        e.background = rounded(cField, dp(12))
+        e.setPadding(dp(14), dp(12), dp(14), dp(12))
+        return e
+    }
+
+    private fun card(title: String): LinearLayout {
+        val c = LinearLayout(this)
+        c.orientation = LinearLayout.VERTICAL
+        c.setPadding(dp(16), dp(14), dp(16), dp(16))
+        c.background = rounded(cCard, dp(18))
+        val t = TextView(this)
+        t.text = title.uppercase()
+        t.textSize = 12f
+        t.setTextColor(cSub)
+        t.letterSpacing = 0.08f
+        t.setPadding(0, 0, 0, dp(10))
+        c.addView(t)
+        return c
+    }
+
+    private fun chipRow(labels: List<String>, selected: Int, onPick: (Int) -> Unit): LinearLayout {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        val chips = ArrayList<TextView>()
+
+        fun paint(sel: Int) {
+            chips.forEachIndexed { i, c ->
+                val on = i == sel
+                c.setTextColor(if (on) Color.WHITE else cSub)
+                c.background = rounded(if (on) cAccent else cField, dp(12))
+            }
+        }
+
+        labels.forEachIndexed { i, label ->
+            val c = TextView(this)
+            c.text = label
+            c.textSize = 13f
+            c.gravity = Gravity.CENTER
+            c.setPadding(dp(4), dp(12), dp(4), dp(12))
+            c.setOnClickListener {
+                paint(i)
+                onPick(i)
+            }
+            val p = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            p.marginEnd = dp(6)
+            row.addView(c, p)
+            chips.add(c)
+        }
+        paint(selected)
+        return row
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_SHORT).show()
+}
