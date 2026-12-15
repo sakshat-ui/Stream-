@@ -808,7 +808,18 @@ class MainActivity : Activity() {
         i.putExtra("bitrate", kbps * 1000)
         i.putExtra("mode", aIdx)
         startForegroundService(i)
-        moveTaskToBack(true)
+                val handler = android.os.Handler(mainLooper)
+        var tries = 0
+        handler.postDelayed(object : Runnable {
+            override fun run() {
+                tries++
+                if (StreamService.active) {
+                    moveTaskToBack(true)
+                } else if (tries < 12) {
+                    handler.postDelayed(this, 250)
+                }
+            }
+        }, 400)
     }
 
     private fun stopStream() {
